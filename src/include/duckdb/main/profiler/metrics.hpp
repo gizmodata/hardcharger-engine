@@ -282,6 +282,22 @@ struct MetricOperatorRowsScanned {
 	static constexpr const char *Unit = "rows";
 	static constexpr const char *TypeStr = "uint64";
 };
+struct MetricOperatorFirstStart {
+	using METRIC_TYPE = int64_t;
+	static constexpr const char *Name = "operator.first_start_us";
+	static constexpr const char *Description =
+	    "Start of the first observed operator call in microseconds since the Unix epoch";
+	static constexpr const char *Unit = "microseconds";
+	static constexpr const char *TypeStr = "int64";
+};
+struct MetricOperatorLastEnd {
+	using METRIC_TYPE = int64_t;
+	static constexpr const char *Name = "operator.last_end_us";
+	static constexpr const char *Description =
+	    "End of the last observed operator call in microseconds since the Unix epoch";
+	static constexpr const char *Unit = "microseconds";
+	static constexpr const char *TypeStr = "int64";
+};
 struct MetricOperatorTiming {
 	using METRIC_TYPE = double;
 	static constexpr const char *Name = "operator.timing";
