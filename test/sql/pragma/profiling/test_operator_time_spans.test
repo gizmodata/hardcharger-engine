@@ -1,0 +1,75 @@
+# name: test/sql/pragma/profiling/test_operator_time_spans.test
+# description: Observed operator intervals survive parallel aggregation and respect metric selection.
+# group: [profiling]
+
+require json
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE op_span_input AS SELECT i % 313 AS k, i AS v FROM range(1000000) t(i)
+
+statement ok
+SET tracked_metrics = ['operator.first_start_us', 'operator.last_end_us', 'operator.type']
+
+statement ok
+SET profiling_mode='standard'
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/operator_time_spans.json'
+
+statement ok
+SELECT k, sum(v) FROM op_span_input GROUP BY k
+
+statement ok
+PRAGMA disable_profiling
+
+query III
+WITH fields AS (
+ SELECT parent, key, CAST(atom AS BIGINT) AS stamp
+ FROM read_text('{TEST_DIR}/operator_time_spans.json'), LATERAL json_tree(content)
+ WHERE key IN ('first_start_us', 'last_end_us')
+), spans AS (
+ SELECT parent, min(stamp) FILTER (key='first_start_us') AS lo, max(stamp) FILTER (key='last_end_us') AS hi FROM fields GROUP BY parent
+)
+SELECT count(*) > 1, bool_and(lo IS NOT NULL AND hi IS NOT NULL AND lo <= hi), bool_and(lo > 1000000000000000) FROM spans
+----
+true	true	true
+
+statement ok
+SET profiling_mode='detailed'
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SELECT sum(v) FROM op_span_input
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT content LIKE '%first_start_us%' AND content LIKE '%last_end_us%' FROM read_text('{TEST_DIR}/operator_time_spans.json')
+----
+true
+
+statement ok
+SET tracked_metrics=['operator.timing']
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SELECT sum(v) FROM op_span_input
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT content NOT LIKE '%first_start_us%' AND content NOT LIKE '%last_end_us%' FROM read_text('{TEST_DIR}/operator_time_spans.json')
+----
+true
