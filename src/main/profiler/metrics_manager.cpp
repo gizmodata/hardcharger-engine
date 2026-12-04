@@ -63,6 +63,8 @@ static const MetricDescriptor internal_metrics[] = {
 	DUCKDB_METRIC(MetricOperatorName),
 	DUCKDB_METRIC(MetricOperatorRowGroupsScanned),
 	DUCKDB_METRIC(MetricOperatorRowsScanned),
+	DUCKDB_METRIC(MetricOperatorFirstStart),
+	DUCKDB_METRIC(MetricOperatorLastEnd),
 	DUCKDB_METRIC(MetricOperatorTiming),
 	DUCKDB_METRIC(MetricOperatorTotalRowGroupsToScan),
 	DUCKDB_METRIC(MetricOperatorType),
