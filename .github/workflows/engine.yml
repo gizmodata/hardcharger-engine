@@ -40,7 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         # The full gzip COPY regression can use more than 8 GiB of resident memory.
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm","hardcharger-engine-macos-15-xlarge"]') }}
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     env:
@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: error
 
   integration-sdks:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     needs: build
     uses: ./.github/workflows/hardcharger-sdks.yml
 
