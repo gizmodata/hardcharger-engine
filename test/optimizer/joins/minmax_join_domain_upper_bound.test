@@ -1,0 +1,74 @@
+# name: test/optimizer/joins/minmax_join_domain_upper_bound.test
+# description: A key's min/max range only caps its distinct count; it must not raise a join's denominator
+# group: [joins]
+
+# Parquet supplies min/max statistics but no distinct counts, like DuckLake (gizmodata/hardcharger-engine#20).
+
+require parquet
+
+statement ok
+PRAGMA explain_output = 'PHYSICAL_ONLY';
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+# An 81-row lookup whose keys span a wide range (-910 .. 200001110), and a fact table holding each key 1,000 times.
+statement ok
+COPY (SELECT unnest([-910, 200001110] || range(79))::BIGINT AS k) TO '{TEST_DIR}/minmax_domain_small.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT s.k FROM range(1000) r(i), '{TEST_DIR}/minmax_domain_small.parquet' s) TO '{TEST_DIR}/minmax_domain_big.parquet' (FORMAT PARQUET);
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/minmax_domain_big.parquet' JOIN '{TEST_DIR}/minmax_domain_small.parquet' USING (k);
+----
+81000
+
+# Every big row matches: the estimate is the big side's 81,000 rows, not the lookup's 81.
+query II
+EXPLAIN SELECT * FROM '{TEST_DIR}/minmax_domain_big.parquet' JOIN '{TEST_DIR}/minmax_domain_small.parquet' USING (k);
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*~81,000 rows.*
+
+# The same when the big side's distinct count is a row count (no statistics through a projection) instead of a range.
+query II
+EXPLAIN SELECT * FROM (SELECT k + 0 AS k FROM '{TEST_DIR}/minmax_domain_big.parquet') JOIN '{TEST_DIR}/minmax_domain_small.parquet' USING (k);
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*~81,000 rows.*
+
+# Control: with keys 0 .. 80 the range already matched the lookup and the estimate was right.
+statement ok
+COPY (SELECT range::BIGINT AS k FROM range(81)) TO '{TEST_DIR}/minmax_domain_small_dense.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT s.k FROM range(1000) r(i), '{TEST_DIR}/minmax_domain_small_dense.parquet' s) TO '{TEST_DIR}/minmax_domain_big_dense.parquet' (FORMAT PARQUET);
+
+query II
+EXPLAIN SELECT * FROM '{TEST_DIR}/minmax_domain_big_dense.parquet' JOIN '{TEST_DIR}/minmax_domain_small_dense.parquet' USING (k);
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*~81,000 rows.*
+
+# A fact table whose keys cover only part of a dimension's key range (dates sold within a longer calendar) still
+# matches one dimension row per fact row: the fact's narrower range must not shrink the denominator.
+statement ok
+COPY (SELECT range::BIGINT AS k FROM range(1000)) TO '{TEST_DIR}/minmax_domain_dim.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT (range % 100)::BIGINT AS k FROM range(100000)) TO '{TEST_DIR}/minmax_domain_fact.parquet' (FORMAT PARQUET);
+
+query II
+EXPLAIN SELECT * FROM '{TEST_DIR}/minmax_domain_fact.parquet' JOIN '{TEST_DIR}/minmax_domain_dim.parquet' USING (k);
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*~100,000 rows.*
+
+# Native tables carry distinct-count estimates, which still decide the denominator.
+statement ok
+CREATE TABLE big AS SELECT * FROM '{TEST_DIR}/minmax_domain_big.parquet';
+
+statement ok
+CREATE TABLE small AS SELECT * FROM '{TEST_DIR}/minmax_domain_small.parquet';
+
+query II
+EXPLAIN SELECT * FROM big JOIN small USING (k);
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*~81,000 rows.*

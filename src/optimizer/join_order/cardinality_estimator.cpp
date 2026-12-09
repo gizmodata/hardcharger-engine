@@ -19,13 +19,15 @@ public:
 	idx_t GetDistinctCount() const;
 	bool HasReliableDistinctCount() const;
 	idx_t GetReliableDistinctCount() const;
-	void Update(const DistinctCount &distinct_count);
+	void Update(const DistinctCount &distinct_count, double source_cardinality);
 	void Restrict(idx_t bound);
 	//! Estimated number of distinct results of a non-injective join expression.
 	idx_t expression_domain = 0;
 
 private:
 	optional<DistinctCount> estimate;
+	//! Rows of the relation whose bound is the estimate, while no side has a distinct-count estimate.
+	double estimate_source_cardinality = 0;
 };
 
 DomainEstimate::DomainEstimate() {
@@ -55,9 +57,29 @@ void DomainEstimate::Restrict(idx_t bound) {
 	estimate->distinct_count = MinValue(estimate->distinct_count, bound);
 }
 
-void DomainEstimate::Update(const DistinctCount &distinct_count) {
+static bool IsDistinctCountEstimate(const DistinctCount &distinct_count) {
+	return distinct_count.source == DistinctCountSource::HLL || distinct_count.source == DistinctCountSource::EXACT;
+}
+
+void DomainEstimate::Update(const DistinctCount &distinct_count, double source_cardinality) {
 	if (!estimate) {
 		estimate = distinct_count;
+		estimate_source_cardinality = source_cardinality;
+		return;
+	}
+	if (!IsDistinctCountEstimate(*estimate) && !IsDistinctCountEstimate(distinct_count)) {
+		// Without a distinct-count estimate, a column's count is only an upper bound: its relation's row count,
+		// capped by its min/max range. Keeping the largest bound let a large relation's row count become the join
+		// denominator (a 2M-row table whose keys span a wide range, joined to an 81-row lookup, was estimated at
+		// 81 rows). Use the fallback DuckDB 1.5 used, the smaller relation's key (as in a foreign key to primary
+		// key join), with its own range as a cap. Another relation's narrower range does not lower it: a fact
+		// table's keys covering part of a dimension's key range still match one dimension row each.
+		if (source_cardinality < estimate_source_cardinality ||
+		    (source_cardinality == estimate_source_cardinality &&
+		     distinct_count.distinct_count < estimate->distinct_count)) {
+			estimate = distinct_count;
+			estimate_source_cardinality = source_cardinality;
+		}
 		return;
 	}
 	estimate = RelationStatisticsHelper::SelectTotalDomain({*estimate, distinct_count});
@@ -1047,12 +1069,15 @@ void CardinalityEstimator::UpdateTotalDomains(RelationIndex relation_id, const R
 		// Update the relation_to_tdom set with the estimated distinct count (or tdom) calculated above
 		auto key = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(i));
 		auto distinct_count = stats.columns[i].total_domain;
+		// Rows of the scan or aggregate the column's statistics come from, before filters.
+		auto source_cardinality = stats.row_retention > 0 ? static_cast<double>(stats.cardinality) / stats.row_retention
+		                                                  : static_cast<double>(stats.cardinality);
 		for (auto &relation_to_tdom : state->relation_set_stats) {
 			const auto &i_set = relation_to_tdom.equivalent_relations;
 			if (i_set.find(key) == i_set.end()) {
 				continue;
 			}
-			relation_to_tdom.domain_estimate.Update(distinct_count);
+			relation_to_tdom.domain_estimate.Update(distinct_count, source_cardinality);
 		}
 	}
 }
