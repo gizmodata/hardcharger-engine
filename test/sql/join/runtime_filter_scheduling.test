@@ -38,7 +38,7 @@ EXPLAIN (ANALYZE, FORMAT JSON) SELECT p.k,p.v FROM (
     SELECT k,sum(v) v FROM probe GROUP BY k
 ) p JOIN build b ON p.k=b.k ORDER BY p.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 1,.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*}[^{}]*"intermediate_rows": 1,.*
 
 query II
 SELECT p.k,p.v FROM (
