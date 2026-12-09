@@ -275,6 +275,32 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinFa
 	return {EstimateSemiAntiJoinFallbackCardinality(preserved_cardinality, rhs_cardinality, join_type), false};
 }
 
+double RelationStatisticsHelper::GetAntiJoinKeepFloor(
+    const vector<pair<DistinctCount, DistinctCount>> &preserved_and_rhs_domains) {
+	double strongest_match_bound = 1;
+	bool found = false;
+	for (auto &entry : preserved_and_rhs_domains) {
+		auto &preserved = entry.first;
+		auto &rhs = entry.second;
+		if (preserved.distinct_count == 0 ||
+		    (preserved.source != DistinctCountSource::HLL && preserved.source != DistinctCountSource::EXACT)) {
+			continue;
+		}
+		auto match_bound = MinValue(1.0, double(rhs.distinct_count) / double(preserved.distinct_count));
+		strongest_match_bound = MinValue(strongest_match_bound, match_bound);
+		found = true;
+	}
+	return found ? 1.0 - strongest_match_bound : 0.0;
+}
+
+double RelationStatisticsHelper::ApplyAntiJoinKeepFloor(double estimate, double preserved_cardinality,
+                                                        double keep_floor) {
+	if (keep_floor <= 0 || preserved_cardinality <= 0) {
+		return estimate;
+	}
+	return MinValue(preserved_cardinality, MaxValue(estimate, preserved_cardinality * keep_floor));
+}
+
 static constexpr double MAX_BASE_CARDINALITY_TO_DOMAIN_RATIO = 8;
 
 SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCardinality(

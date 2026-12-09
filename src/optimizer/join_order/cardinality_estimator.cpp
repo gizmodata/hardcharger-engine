@@ -150,6 +150,8 @@ struct CardinalityEstimatorState {
 	reference_map_t<JoinRelationSet, CardinalityValue> inner_selectivities;
 	reference_map_t<JoinRelationSet, CardinalityValue> cardinalities;
 	vector<reference<FilterInfo>> residual_filters;
+	//! Per operator: the lowest fraction of its preserved side an ANTI join can keep (0 = no bound).
+	vector<double> anti_keep_floors;
 };
 
 CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
@@ -801,6 +803,11 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 			auto type = op.type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
 			result = RelationStatisticsHelper::EstimateSemiAntiJoinFallbackCardinality(
 			    left_rows, right_rows.IsZero() ? 0 : 1, type);
+			auto keep_floor = state->anti_keep_floors.at(op.index);
+			if (type == JoinType::ANTI && !right_rows.IsZero() && keep_floor > 0) {
+				// The fallback assumes the RHS removes most rows; its key coverage can rule that out.
+				result = MinValue(left_rows, MaxValue(result, left_rows * CardinalityValue(keep_floor)));
+			}
 		}
 		// Filters above the boundary see its output, including NULL-extended LEFT rows.
 		result *= GetJoinSelectivity(set, left, right);
@@ -954,6 +961,57 @@ static void ApplyDateCastDomains(const vector<unique_ptr<JoinOrderOperator>> &op
 	}
 }
 
+static bool SetContainsBinding(const JoinRelationSet &set, const ColumnBinding &binding) {
+	for (idx_t i = 0; i < set.count; i++) {
+		if (set.relations[i].index == binding.table_index.index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static optional_ptr<const RelationColumnStats> GetLeafColumn(const vector<RelationStats> &relations,
+                                                             const ColumnBinding &binding) {
+	if (!binding.table_index.IsValid() || !binding.column_index.IsValid() ||
+	    binding.table_index.index >= relations.size()) {
+		return nullptr;
+	}
+	auto &relation = relations[binding.table_index.index];
+	if (binding.column_index.GetIndex() >= relation.columns.size()) {
+		return nullptr;
+	}
+	return relation.columns[binding.column_index.GetIndex()];
+}
+
+static double GetAntiJoinKeepFloor(const JoinOrderOperator &op, const JoinPredicateModel &predicate_model,
+                                   const vector<RelationStats> &relations) {
+	vector<pair<DistinctCount, DistinctCount>> key_domains;
+	for (auto predicate_index : op.costing_predicate_indices) {
+		auto predicate = predicate_model.GetPredicateByFilterIndex(predicate_index);
+		if (!predicate || !predicate->HasValidEqualityBindings() ||
+		    (predicate->GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+		     predicate->GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+			continue;
+		}
+		auto preserved_binding = predicate->GetEqualityBinding(true);
+		auto rhs_binding = predicate->GetEqualityBinding(false);
+		if (SetContainsBinding(op.right_relations.get(), preserved_binding)) {
+			std::swap(preserved_binding, rhs_binding);
+		}
+		if (!SetContainsBinding(op.left_relations.get(), preserved_binding) ||
+		    !SetContainsBinding(op.right_relations.get(), rhs_binding)) {
+			continue;
+		}
+		auto preserved = GetLeafColumn(relations, preserved_binding);
+		auto rhs = GetLeafColumn(relations, rhs_binding);
+		if (!preserved || !rhs) {
+			continue;
+		}
+		key_domains.emplace_back(preserved->current_domain, rhs->current_domain);
+	}
+	return RelationStatisticsHelper::GetAntiJoinKeepFloor(key_domains);
+}
+
 void CardinalityEstimator::Initialize(const vector<RelationStats> &relations,
                                       const vector<unique_ptr<JoinOrderOperator>> &operators) {
 	D_ASSERT(state->leaf_cardinalities.empty());
@@ -971,6 +1029,8 @@ void CardinalityEstimator::Initialize(const vector<RelationStats> &relations,
 	for (auto &op : operators) {
 		D_ASSERT(op->index == state->operators.size());
 		state->operators.push_back(*op);
+		state->anti_keep_floors.push_back(
+		    op->type == JoinOrderOperatorType::ANTI ? GetAntiJoinKeepFloor(*op, predicate_model, relations) : 0.0);
 		if (op->type == JoinOrderOperatorType::INNER || op->type == JoinOrderOperatorType::CROSS_PRODUCT) {
 			continue;
 		}

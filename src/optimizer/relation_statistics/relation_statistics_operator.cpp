@@ -57,6 +57,7 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 	auto &preserved = preserve_right ? right : left;
 	auto &rhs = preserve_right ? left : right;
 	vector<SemiAntiJoinDomain> domains;
+	vector<pair<DistinctCount, DistinctCount>> key_domains;
 	bool has_residual = false;
 	for (auto &condition : join.conditions) {
 		if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
@@ -74,6 +75,7 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 			has_residual = true;
 			continue;
 		}
+		key_domains.emplace_back(lhs_preserved->current_domain, rhs_column->current_domain);
 		bool seen_domain = false;
 		for (auto &domain : domains) {
 			if (domain.preserved_binding == lhs_preserved->binding && domain.rhs_binding == rhs_column->binding) {
@@ -97,8 +99,14 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 		domains.push_back(
 		    {total_domain->distinct_count, rhs_current_domain.GetIndex(), lhs_preserved->binding, rhs_column->binding});
 	}
-	return EstimateSemiAntiJoinCardinality(static_cast<double>(preserved.cardinality), rhs.cardinality,
-	                                       rhs.row_retention, join.join_type, domains, has_residual);
+	auto estimate = EstimateSemiAntiJoinCardinality(static_cast<double>(preserved.cardinality), rhs.cardinality,
+	                                                rhs.row_retention, join.join_type, domains, has_residual);
+	auto is_anti = join.join_type == JoinType::ANTI || join.join_type == JoinType::RIGHT_ANTI;
+	if (is_anti && !estimate.used_domain_evidence && rhs.cardinality > 0) {
+		estimate.cardinality = ApplyAntiJoinKeepFloor(estimate.cardinality, static_cast<double>(preserved.cardinality),
+		                                              GetAntiJoinKeepFloor(key_domains));
+	}
+	return estimate;
 }
 
 static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientContext &context,

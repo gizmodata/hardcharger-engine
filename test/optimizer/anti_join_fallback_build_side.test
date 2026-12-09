@@ -1,0 +1,85 @@
+# name: test/optimizer/anti_join_fallback_build_side.test
+# description: An ANTI join's fallback estimate is bounded by how many of the preserved side's keys the RHS can cover
+# group: [optimizer]
+
+statement ok
+SET threads=4;
+
+statement ok
+PRAGMA explain_output = 'PHYSICAL_ONLY';
+
+# Sparse exclusions: the lists name 10,000 of the 100,000 demand items, so they can remove at most ~10% of the rows
+# (here they remove none: they never name a store the item sits in).
+statement ok
+CREATE TABLE demand AS SELECT (i % 100000)::INTEGER AS item_id, ((i % 100000) % 7)::INTEGER AS store_id, (i % 13)::INTEGER AS qty FROM range(1000000) t(i);
+
+statement ok
+CREATE TABLE excl_a AS SELECT (j % 10000)::INTEGER AS item_id, (((j % 10000) % 7 + 1 + j % 5) % 7)::INTEGER AS store_id FROM range(100000) t(j);
+
+statement ok
+CREATE TABLE excl_b AS SELECT ((j * 3) % 10000)::INTEGER AS item_id, ((((j * 3) % 10000) % 7 + 2 + j % 4) % 7)::INTEGER AS store_id FROM range(100000) t(j);
+
+statement ok
+CREATE TABLE attr AS SELECT (j % 100000)::INTEGER AS item_id, ((j % 100000) % 7)::INTEGER AS store_id, j::DOUBLE AS v FROM range(300000) t(j);
+
+statement ok
+CREATE VIEW q AS
+WITH excluded AS (
+    SELECT d.* FROM demand d
+    LEFT JOIN excl_a a ON d.item_id = a.item_id AND d.store_id = a.store_id
+    LEFT JOIN excl_b b ON d.item_id = b.item_id AND d.store_id = b.store_id
+    WHERE a.item_id IS NULL AND b.item_id IS NULL
+),
+attr2 AS (SELECT item_id, store_id, sum(v) AS v FROM attr GROUP BY item_id, store_id)
+SELECT count(*) AS n, sum(e.qty) AS qty, sum(a2.v) AS v
+FROM excluded e LEFT JOIN attr2 a2 ON e.item_id = a2.item_id AND e.store_id = a2.store_id;
+
+# Both exclusions are ANTI joins that keep about 90% each (from HyperLogLog distinct counts): 1M -> ~900K -> ~840K.
+query II
+EXPLAIN SELECT * FROM q;
+----
+physical_plan	<REGEX>:(?s).*Join Type: ANTI.*~8[0-9]{2},[0-9]{3} rows.*Join Type: ANTI.*~9[0-9]{2},[0-9]{3} rows.*
+
+# The fixed 1/5 fallback estimated 40,000 rows here, below the 300K-row attribution aggregate, and the attribution join
+# became a RIGHT join building its hash table on all 1M demand rows.
+query II
+EXPLAIN SELECT * FROM q;
+----
+physical_plan	<!REGEX>:.*RIGHT.*
+
+query III
+SELECT * FROM q;
+----
+1000000	5999994	449998500000.0
+
+# Full coverage: every order has a line, so NOT EXISTS can remove all of them and the 1/5 fallback stays.
+statement ok
+CREATE TABLE ord AS SELECT range::INTEGER AS o_id, (range % 1000)::INTEGER AS o_cust FROM range(100000);
+
+statement ok
+CREATE TABLE line AS SELECT (range % 100000)::INTEGER AS l_oid, (range % 7)::INTEGER AS l_flag FROM range(400000);
+
+query II
+EXPLAIN SELECT * FROM ord WHERE NOT EXISTS (SELECT 1 FROM line WHERE l_oid = o_id);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (RIGHT_)?ANTI.*~20,000 rows.*
+
+query I
+SELECT count(*) FROM ord WHERE NOT EXISTS (SELECT 1 FROM line WHERE l_oid = o_id);
+----
+0
+
+# A partial-coverage NOT EXISTS (lines for 30% of orders) keeps well above the 1/5 fallback. Storage distinct counts
+# overstate duplicated columns, so the bound is conservative (about half kept here; the truth is 70%).
+statement ok
+CREATE TABLE line30 AS SELECT (range % 30000)::INTEGER AS l_oid FROM range(120000);
+
+query II
+EXPLAIN SELECT * FROM ord WHERE NOT EXISTS (SELECT 1 FROM line30 WHERE l_oid = o_id);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (RIGHT_)?ANTI.*~([4-6][0-9]|70),[0-9]{3} rows.*
+
+query I
+SELECT count(*) FROM ord WHERE NOT EXISTS (SELECT 1 FROM line30 WHERE l_oid = o_id);
+----
+70000
