@@ -59,6 +59,13 @@ public:
 		return static_cast<idx_t>(start.ElapsedNanos());
 	}
 
+	const TimePoint &StartTime() const {
+		return start;
+	}
+	const TimePoint &EndTime() const {
+		return end;
+	}
+
 private:
 	TimePoint start;
 	TimePoint end;

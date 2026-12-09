@@ -50,7 +50,7 @@ static unique_ptr<CV2QueryMetricsNode> SnapshotQueryMetricsOperator(const Gather
 	auto &info = node.GetOperatorMetrics();
 	result->name = EnumUtil::ToString(info.operator_type);
 	// operator metrics are keyed without their group
-	AddQueryMetrics(*result, info.GetMetrics(gathered), "operator.");
+	AddQueryMetrics(*result, node.GetRecordedMetrics(gathered), "operator.");
 	for (auto &child : node.children) {
 		result->children.push_back(SnapshotQueryMetricsOperator(gathered, *child));
 	}

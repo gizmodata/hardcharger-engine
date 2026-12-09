@@ -66,6 +66,13 @@ private:
 	void MergeInternal(const OperatorMetrics &other);
 };
 
+//! Kept inside the profiler's private map. Extensions access the original OperatorMetrics base.
+struct ThreadOperatorMetrics : OperatorMetrics {
+	TimePoint first_tick;
+	int64_t first_start_us = 0;
+	int64_t last_end_us = 0;
+};
+
 //! The OperatorProfiler measures timings of individual operators
 //! This class exists once for all operators and collects `OperatorInfo` for each operator
 class OperatorProfiler {
@@ -93,12 +100,13 @@ public:
 private:
 	//! Whether or not the profiler is enabled
 	bool enabled;
+	bool capture_timeline;
 	//! The timer used to time the execution time of the individual Physical Operators
 	Profiler op;
 	//! The stack of Physical Operators that are currently active
 	optional_ptr<const PhysicalOperator> active_operator;
 	//! A mapping of physical operators to profiled operator information.
-	reference_map_t<const PhysicalOperator, OperatorMetrics> operator_metrics;
+	reference_map_t<const PhysicalOperator, ThreadOperatorMetrics> operator_metrics;
 };
 
 //! Recursive tree mirroring the operator tree.
@@ -116,6 +124,7 @@ public:
 	vector<unique_ptr<ProfilingNode>> children;
 
 public:
+	profiler_metrics_t GetRecordedMetrics(const GatheredMetrics &settings) const;
 	idx_t GetChildCount() {
 		return children.size();
 	}

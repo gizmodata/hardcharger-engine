@@ -469,8 +469,19 @@ void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRend
 }
 
 OperatorProfiler::OperatorProfiler(ClientContext &context) : context(context) {
-	enabled = QueryProfiler::Get(context).IsEnabled();
+	auto &profiler = QueryProfiler::Get(context);
+	enabled = profiler.IsEnabled();
+	capture_timeline = enabled && (profiler.MetricIsTracked(MetricOperatorFirstStart::Name) ||
+	                               profiler.MetricIsTracked(MetricOperatorLastEnd::Name));
 }
+
+// Only the engine creates these nodes. Keeping the interval outside OperatorMetrics
+// preserves the layout used by released native extensions when reporting scan details.
+class TimedProfilingNode : public ProfilingNode {
+public:
+	int64_t first_start_us = 0;
+	int64_t last_end_us = 0;
+};
 
 void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_op) {
 	if (!enabled) {
@@ -489,6 +500,14 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 
 	// Start the timing of the current operator.
 	op.Start();
+	if (!capture_timeline) {
+		return;
+	}
+	auto &metrics = operator_metrics.at(*active_operator);
+	if (!metrics.first_start_us) {
+		metrics.first_tick = op.StartTime();
+		metrics.first_start_us = Timestamp::GetEpochMicroSeconds(Timestamp::GetCurrentTimestamp());
+	}
 }
 
 void OperatorMetrics::GatherMetrics(ClientContext &context, double elapsed_time, optional_ptr<DataChunk> chunk) {
@@ -542,8 +561,11 @@ void OperatorProfiler::EndOperator(optional_ptr<DataChunk> chunk) {
 		throw InternalException("OperatorProfiler: Attempting to call EndOperator while no operator is active");
 	}
 
-	auto &info = GetOperatorMetrics(*active_operator);
+	auto &info = operator_metrics.at(*active_operator);
 	op.End();
+	if (capture_timeline) {
+		info.last_end_us = info.first_start_us + TimePoint::ElapsedMicros(info.first_tick, op.EndTime());
+	}
 	info.GatherMetrics(context, op.Elapsed(), chunk);
 	active_operator = nullptr;
 }
@@ -579,7 +601,7 @@ OperatorMetrics &OperatorProfiler::GetOperatorMetrics(const PhysicalOperator &ph
 	}
 
 	// Add a new entry.
-	operator_metrics[phys_op] = OperatorMetrics();
+	operator_metrics[phys_op] = ThreadOperatorMetrics();
 	return operator_metrics[phys_op];
 }
 
@@ -611,7 +633,12 @@ void QueryProfiler::Flush(OperatorProfiler &profiler) {
 		if (entry == tree_map.end()) {
 			continue;
 		}
-		auto &tree_node = entry->second.get();
+		auto &tree_node = static_cast<TimedProfilingNode &>(entry->second.get());
+		if (node.second.first_start_us &&
+		    (!tree_node.first_start_us || node.second.first_start_us < tree_node.first_start_us)) {
+			tree_node.first_start_us = node.second.first_start_us;
+		}
+		tree_node.last_end_us = MaxValue(tree_node.last_end_us, node.second.last_end_us);
 		auto &info = tree_node.GetOperatorMetrics();
 		info.Merge(node.second);
 		// Update extra_info from the per-thread metrics: these are set during execution (StartOperator),
@@ -627,6 +654,8 @@ void QueryProfiler::Flush(OperatorProfiler &profiler) {
 			query_metrics.system_peak_temp_dir_size = node.second.system_peak_temp_directory_size;
 		}
 		node.second.ResetMetrics();
+		node.second.first_start_us = 0;
+		node.second.last_end_us = 0;
 	}
 }
 
@@ -792,6 +821,18 @@ string QueryProfiler::JSONSanitize(const std::string &text) {
 	return result;
 }
 
+profiler_metrics_t ProfilingNode::GetRecordedMetrics(const GatheredMetrics &settings) const {
+	auto result = GetOperatorMetrics().GetMetrics(settings);
+	const auto *node = dynamic_cast<const TimedProfilingNode *>(this);
+	if (node && node->first_start_us && settings.MetricIsTracked<MetricOperatorFirstStart>()) {
+		result["first_start_us"] = Value::BIGINT(node->first_start_us);
+	}
+	if (node && node->last_end_us && settings.MetricIsTracked<MetricOperatorLastEnd>()) {
+		result["last_end_us"] = Value::BIGINT(node->last_end_us);
+	}
+	return result;
+}
+
 profiler_metrics_t OperatorMetrics::GetMetrics(const GatheredMetrics &info) const {
 	profiler_metrics_t result;
 	if (info.MetricIsTracked<MetricOperatorType>()) {
@@ -913,7 +954,7 @@ void QueryProfiler::ToLog() const {
 }
 
 static void OperatorToResultTree(const GatheredMetrics &settings, ProfilingNode &node, QueryProfileResult &result) {
-	auto operator_metrics = node.GetOperatorMetrics().GetMetrics(settings);
+	auto operator_metrics = node.GetRecordedMetrics(settings);
 	for (auto &entry : operator_metrics) {
 		result.AddValue(entry.first, std::move(entry.second));
 	}
@@ -934,7 +975,7 @@ struct LegacyCumulative {
 
 static LegacyCumulative LegacyOperatorToResultTree(const GatheredMetrics &info, ProfilingNode &node,
                                                    QueryProfileResult &result) {
-	auto operator_metrics = node.GetOperatorMetrics().GetMetrics(info);
+	auto operator_metrics = node.GetRecordedMetrics(info);
 
 	auto emit_as = [&](const string &old_key, const string &new_key) {
 		auto it = operator_metrics.find(old_key);
@@ -1019,7 +1060,7 @@ unique_ptr<QueryProfileResult> QueryProfiler::ToLegacyResultTree() const {
 
 	// rows_returned = root operator's elements_returned (rows sent to client)
 	{
-		auto root_op_metrics = root->GetOperatorMetrics().GetMetrics(*metrics);
+		auto root_op_metrics = root->GetRecordedMetrics(*metrics);
 		auto it = root_op_metrics.find("intermediate_rows");
 		if (it != root_op_metrics.end()) {
 			result->AddValue("rows_returned", it->second);
@@ -1114,7 +1155,7 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 		query_requires_profiling = true;
 	}
 
-	auto node = make_uniq<ProfilingNode>();
+	auto node = make_uniq<TimedProfilingNode>();
 	auto &info = node->GetOperatorMetrics();
 	node->depth = depth;
 
