@@ -6,3 +6,4 @@ test/sql/function/string/regex_extract_adjacent.test
 test/sql/function/string/regex_extract_unrestricted_suffix.test
 test/sql/function/string/test_contains_candidate_bounds.test
 test/sql/storage/test_sparse_rowid_payload_fetch.test
+test/optimizer/anti_join_fallback_build_side.test
