@@ -8,6 +8,31 @@ the Hardcharger Engine release is the git tag.
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-09
+
+### Added
+
+- Query profiles record when each physical operator ran: `operator.first_start_us` and
+  `operator.last_end_us` ([#16](https://github.com/gizmodata/hardcharger-engine/pull/16)). Both are Unix
+  epoch microseconds and cover the first entry into the operator through the last exit from it, across all
+  execution threads, so the interval can include time spent waiting. They appear in standard and detailed
+  profiles, can be left out through `tracked_metrics`, and are not collected when profiling is off. Operators
+  from different processes or machines line up on one time axis only as well as those machines' clocks are
+  synchronized. Hardcharger's query timeline uses them to draw operator spans.
+
+### Fixed
+
+- Join estimates on keys that have min/max statistics but no distinct counts (Parquet files, DuckLake tables)
+  no longer collapse to the smaller side's row count when the keys span a wide range
+  ([#20](https://github.com/gizmodata/hardcharger-engine/issues/20)). A key's value range was used as its
+  distinct count, capped by its table's row count, and the larger of the two sides' counts became the join's
+  denominator, so a large table's row count could divide away the whole join: a 2-million-row table joined to
+  an 81-row lookup that every row matches was estimated at 81 rows, and a larger plan could build its hash table
+  on the big side. Without distinct counts, the join now uses the smaller relation's key count, capped by that
+  key's own range, as DuckDB 1.5 did before ranges were used. Distinct-count estimates (HLL or exact), when
+  present, still decide the denominator. Plans over Parquet or DuckLake data can change; native tables, which
+  have distinct counts, are unaffected.
+
 ## [2.0.2] - 2026-12-09
 
 ### Fixed
@@ -28,6 +53,7 @@ the Hardcharger Engine release is the git tag.
 - First Hardcharger Engine release, built on DuckDB 2.0.1 (upstream `8d78114e90a`). See the
   [differences from DuckDB 2.0.1](docs/optimizations.md).
 
-[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/gizmodata/hardcharger-engine/releases/tag/v2.0.1
