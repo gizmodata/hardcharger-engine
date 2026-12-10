@@ -809,9 +809,10 @@ data_ptr_t StandardBufferManager::BufferAllocatorAllocate(PrivateAllocatorData *
 	auto reservation = data.manager.EvictBlocksOrThrow(QueryContext(), MemoryTag::ALLOCATOR, size, nullptr,
 	                                                   "failed to allocate data of size %s%s",
 	                                                   StringUtil::BytesToHumanReadableString(size));
-	// We rely on manual tracking of this one. :(
+	// The allocation assumes the reservation only after it succeeds.
+	auto pointer = BlockAllocator::Get(data.manager.db).AllocateData(size);
 	reservation.size = 0;
-	return BlockAllocator::Get(data.manager.db).AllocateData(size);
+	return pointer;
 }
 
 void StandardBufferManager::BufferAllocatorFree(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t size) {
