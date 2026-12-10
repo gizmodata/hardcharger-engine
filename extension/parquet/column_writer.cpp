@@ -22,8 +22,10 @@
 #include "lz4.hpp"
 #include "miniz_wrapper.hpp"
 #include "snappy.h"
+#include "snappy-sinksource.h"
 #include "zstd.h"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -183,6 +185,75 @@ bool ColumnWriter::TryExportPreparedShreddingType(ShreddingType &result) const {
 ColumnWriterState::~ColumnWriterState() {
 }
 
+// With no destination Snappy still reports the exact encoded length. Its own
+// bounded workspace supplies the block scratch for both counting and writing.
+class SnappyPageSink final : public duckdb_snappy::Sink {
+public:
+	explicit SnappyPageSink(optional_ptr<MemoryStream> stream) : stream(stream) {
+	}
+
+	void Append(const char *bytes, size_t size) override {
+		if (stream) {
+			stream->WriteData(const_data_ptr_cast(bytes), size);
+		}
+	}
+
+private:
+	optional_ptr<MemoryStream> stream;
+};
+
+static size_t StreamSnappyPage(const MemoryStream &page, optional_ptr<MemoryStream> destination) {
+	duckdb_snappy::ByteArraySource source(const_char_ptr_cast(page.GetData()), page.GetPosition());
+	SnappyPageSink sink(destination);
+	return duckdb_snappy::Compress(&source, &sink);
+}
+
+static size_t CompressSnappyPage(const MemoryStream &page, ClientContext &context, AllocatedData &output) {
+	auto &allocator = BufferAllocator::Get(context);
+	auto input = const_char_ptr_cast(page.GetData());
+	auto size = page.GetPosition();
+	auto capacity = duckdb_snappy::MaxCompressedLength(size);
+	constexpr auto regular_page_size = PrimitiveColumnWriter::DEFAULT_DATA_PAGE_SIZE_LIMIT;
+	size_t written = 0;
+	if (size <= regular_page_size) {
+		output = allocator.Allocate(capacity);
+		duckdb_snappy::RawCompress(input, size, char_ptr_cast(output.get()), &written);
+		return written;
+	}
+
+	auto &manager = BufferManager::GetBufferManager(context);
+	auto limit = manager.GetMaxMemory();
+	auto used = manager.GetUsedMemory();
+	if (used < limit && capacity <= limit - used) {
+		try {
+			auto scratch = allocator.Allocate(capacity);
+			duckdb_snappy::RawCompress(input, size, char_ptr_cast(scratch.get()), &written);
+			// Keep nearly full buffers. Avoid retaining large amounts of unused
+			// capacity until the prepared row group reaches the writer.
+			if (capacity - written > regular_page_size && written < capacity / 2) {
+				output = allocator.Allocate(written);
+				memcpy(output.get(), scratch.get(), written);
+			} else {
+				output = std::move(scratch);
+			}
+			return written;
+		} catch (const OutOfMemoryException &) {
+			// Another worker can claim the headroom. Release the speculative buffer
+			// before asking for exactly the encoded bytes below.
+		}
+	}
+
+	if (!written) {
+		written = StreamSnappyPage(page, nullptr);
+	}
+	output = allocator.Allocate(written);
+	MemoryStream destination(output.get(), written);
+	if (StreamSnappyPage(page, destination) != written) {
+		throw InternalException("Parquet Snappy page size changed between compression passes");
+	}
+	return written;
+}
+
 void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
                                 AllocatedData &compressed_buf) {
 	switch (writer.GetCodec()) {
@@ -192,12 +263,8 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 		break;
 
 	case CompressionCodec::SNAPPY: {
-		compressed_size = duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_snappy::RawCompress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		                           char_ptr_cast(compressed_buf.get()), &compressed_size);
+		compressed_size = CompressSnappyPage(temp_writer, writer.GetContext(), compressed_buf);
 		compressed_data = compressed_buf.get();
-		D_ASSERT(compressed_size <= duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition()));
 		break;
 	}
 	case CompressionCodec::LZ4_RAW: {

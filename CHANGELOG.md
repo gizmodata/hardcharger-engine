@@ -10,6 +10,8 @@ the Hardcharger Engine release is the git tag.
 
 ### Fixed
 
+- Large Snappy-compressed Parquet pages release unused output capacity and can use the exact encoded size
+  when the buffer manager cannot grant the codec’s worst-case allocation.
 - The buffer manager now waits for all consumers to finish reading an eviction queue block before reusing it.
 - Vectorized comparisons of `HUGEINT` and `UHUGEINT` columns now return the correct boolean results on ARM64
   builds with GCC 14.
