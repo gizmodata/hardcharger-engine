@@ -11,6 +11,8 @@ the Hardcharger Engine release is the git tag.
 ### Fixed
 
 - The buffer manager now waits for all consumers to finish reading an eviction queue block before reusing it.
+- Vectorized comparisons of `HUGEINT` and `UHUGEINT` columns now return the correct boolean results on ARM64
+  builds with GCC 14.
 
 ## [2.0.3] - 2026-12-09
 

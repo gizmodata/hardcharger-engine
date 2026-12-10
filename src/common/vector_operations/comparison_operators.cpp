@@ -160,11 +160,10 @@ static bool TryPrimitiveComparisonExecute(const Vector &left, const Vector &righ
 		BinaryExecutor::Execute<uint64_t, uint64_t, bool, OP>(left, right, result);
 		return true;
 	case PhysicalType::INT128:
-		BinaryExecutor::Execute<hugeint_t, hugeint_t, bool, OP>(left, right, result);
-		return true;
 	case PhysicalType::UINT128:
-		BinaryExecutor::Execute<uhugeint_t, uhugeint_t, bool, OP>(left, right, result);
-		return true;
+		// Use the three-way comparator for two-word integers. The direct boolean
+		// loop can produce incorrect ordered comparisons on ARM64 with GCC 14.
+		return false;
 	case PhysicalType::FLOAT:
 		BinaryExecutor::Execute<float, float, bool, OP>(left, right, result);
 		return true;
