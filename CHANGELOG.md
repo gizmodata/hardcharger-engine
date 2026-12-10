@@ -8,6 +8,10 @@ the Hardcharger Engine release is the git tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- The buffer manager now waits for all consumers to finish reading an eviction queue block before reusing it.
+
 ## [2.0.3] - 2026-12-09
 
 ### Added
