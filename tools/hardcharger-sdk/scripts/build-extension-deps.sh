@@ -18,6 +18,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPS="${CHARGEWIRE_DEPS_DIR:-$HERE/.deps}"
 JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN)}"
+variant=""
+if [[ "${CFLAGS:-}" == *-fsanitize=thread* ]]; then variant="-tsan"; fi
 
 ROARING_VERSION=5.5.5
 ROARING_SHA256=f78a93b8cf373fe4a3d31075cf2b3dc21dcfd7bbbc17674df35071ec8e461aef
@@ -42,7 +44,7 @@ fetch() {  # url sha256 dir: download, verify, unpack into dir
 
 mkdir -p "$DEPS"
 ROARING="$DEPS/roaring-install"
-if [ ! -f "$ROARING/.roaring-$ROARING_VERSION-nonative.stamp" ]; then
+if [ ! -f "$ROARING/.roaring-$ROARING_VERSION-nonative$variant.stamp" ]; then
   src=$(mktemp -d)
   fetch "https://github.com/RoaringBitmap/CRoaring/archive/refs/tags/v$ROARING_VERSION.tar.gz" \
     "$ROARING_SHA256" "$src/roaring"
@@ -54,11 +56,11 @@ if [ ! -f "$ROARING/.roaring-$ROARING_VERSION-nonative.stamp" ]; then
   cmake --build "$src/build" >/dev/null
   cmake --install "$src/build" >/dev/null
   rm -rf "$src"
-  touch "$ROARING/.roaring-$ROARING_VERSION-nonative.stamp"
+  touch "$ROARING/.roaring-$ROARING_VERSION-nonative$variant.stamp"
 fi
 
 LIBPQ="$DEPS/libpq-install"
-if [ ! -f "$LIBPQ/.libpq-$POSTGRES_VERSION.stamp" ]; then
+if [ ! -f "$LIBPQ/.libpq-$POSTGRES_VERSION$variant.stamp" ]; then
   src=$(mktemp -d)
   fetch "https://ftp.postgresql.org/pub/source/v$POSTGRES_VERSION/postgresql-$POSTGRES_VERSION.tar.bz2" \
     "$POSTGRES_SHA256" "$src/postgres"
@@ -114,10 +116,10 @@ if [ ! -f "$LIBPQ/.libpq-$POSTGRES_VERSION.stamp" ]; then
   fi
   mv "$combined" "$LIBPQ/lib/libpq.a"
   rm -rf "$src"
-  touch "$LIBPQ/.libpq-$POSTGRES_VERSION.stamp"
+  touch "$LIBPQ/.libpq-$POSTGRES_VERSION$variant.stamp"
 fi
 CURL="$DEPS/curl-install"
-if { [ "$(uname)" != Darwin ] || [ -n "$MOBILE" ]; } && [ ! -f "$CURL/.curl-$CURL_VERSION.stamp" ]; then
+if { [ "$(uname)" != Darwin ] || [ -n "$MOBILE" ]; } && [ ! -f "$CURL/.curl-$CURL_VERSION$variant.stamp" ]; then
   src=$(mktemp -d)
   fetch "https://curl.se/download/curl-$CURL_VERSION.tar.xz" "$CURL_SHA256" "$src/curl"
   rm -rf "$CURL"
@@ -133,6 +135,6 @@ if { [ "$(uname)" != Darwin ] || [ -n "$MOBILE" ]; } && [ ! -f "$CURL/.curl-$CUR
   cmake --build "$src/build" >/dev/null
   cmake --install "$src/build" >/dev/null
   rm -rf "$src"
-  touch "$CURL/.curl-$CURL_VERSION.stamp"
+  touch "$CURL/.curl-$CURL_VERSION$variant.stamp"
 fi
 echo "extension libraries built in $DEPS"

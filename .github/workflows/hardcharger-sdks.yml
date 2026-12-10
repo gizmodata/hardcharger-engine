@@ -22,7 +22,7 @@ jobs:
           - {flavor: windows-amd64, runner: windows-latest, msvc: x64}
           - {flavor: windows-arm64, runner: windows-11-arm, msvc: arm64}
           - {flavor: linux-arm64-ubuntu, runner: ubuntu-24.04-arm}
-          - {flavor: linux-arm64-tsan, runner: ubuntu-24.04-arm}
+          - {flavor: linux-arm64-tsan, runner: hardcharger-linux-arm64-16core}
     defaults:
       run:
         shell: bash
@@ -64,7 +64,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ninja-build clang flex bison libssl-dev
-          if [[ "$FLAVOR" == linux-arm64-tsan ]]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
+          if [[ "$FLAVOR" == linux-arm64-tsan ]]; then
+            sudo apt-get install -y libclang-rt-dev
+            sudo sysctl -w vm.mmap_rnd_bits=28
+          fi
       - uses: ./.github/actions/compiler-cache
         with:
           mode: restore
@@ -92,6 +95,8 @@ jobs:
             exit "$rc"'
       - name: Build native or cross-compiled SDK
         if: "!matrix.image"
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.flavor == 'linux-arm64-tsan' && '12' || '' }}
         run: tools/hardcharger-sdk/build.sh "$FLAVOR"
       - uses: ./.github/actions/compiler-cache
         if: "!cancelled()"

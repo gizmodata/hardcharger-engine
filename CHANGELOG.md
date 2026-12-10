@@ -8,6 +8,15 @@ the Hardcharger Engine release is the git tag.
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-10
+
+### Changed
+
+- Release builds and full test suites use the available runner cores. Linux release tests run on
+  16-core ARM64 and x64 runners ([#21](https://github.com/gizmodata/hardcharger-engine/issues/21)).
+- The Linux ARM64 ThreadSanitizer SDK links instrumented static OpenSSL, omits jemalloc, and
+  includes the instrumented TPC-DS generator ([#23](https://github.com/gizmodata/hardcharger-engine/issues/23)).
+
 ### Fixed
 
 - Large Snappy-compressed Parquet pages release unused output capacity and can use the exact encoded size
@@ -61,7 +70,8 @@ the Hardcharger Engine release is the git tag.
 - First Hardcharger Engine release, built on DuckDB 2.0.1 (upstream `8d78114e90a`). See the
   [differences from DuckDB 2.0.1](docs/optimizations.md).
 
-[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.3...HEAD
+[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.4...HEAD
+[2.0.4]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/gizmodata/hardcharger-engine/releases/tag/v2.0.1
