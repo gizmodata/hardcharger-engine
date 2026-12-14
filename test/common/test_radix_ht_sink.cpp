@@ -15,9 +15,10 @@ namespace duckdb {
 class RadixSinkFixture {
 public:
 	RadixSinkFixture(const string &memory_limit, bool aggregate = false,
-	                 const LogicalType &group_type = LogicalType::VARCHAR)
+	                 const LogicalType &group_type = LogicalType::VARCHAR, idx_t workers = 4)
 	    : db(nullptr), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
-		REQUIRE_NO_FAIL(con.Query("SET threads=4; SET memory_limit='" + memory_limit + "';"));
+		REQUIRE_NO_FAIL(
+		    con.Query("SET threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
 		REQUIRE_NO_FAIL(
 		    con.Query("SET temp_directory = " + Value(TestCreatePath("radix_ht_sink_spill")).ToSQLString()));
 		vector<unique_ptr<Expression>> groups;
@@ -38,7 +39,7 @@ public:
 		grouping_set.insert(ProjectionIndex(0));
 		radix = make_uniq<RadixPartitionedHashTable>(grouping_set, op, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 		global = radix->GetGlobalSinkState(*con.context);
-		for (idx_t i = 0; i < 4; i++) {
+		for (idx_t i = 0; i < workers; i++) {
 			locals.push_back(radix->GetLocalSinkState(context));
 		}
 		chunk.Initialize(Allocator::Get(*con.context), {group_type});
@@ -169,6 +170,30 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		fixture.Combine(worker);
 	}
 	REQUIRE(fixture.ScanGroupCount() == 327680);
+}
+
+TEST_CASE("A sink that can no longer go external does not double its table past the limit", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MiB", false, LogicalType::VARCHAR, 2);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink(1);
+	// After a combine the sink cannot go external anymore
+	fixture.Combine(1);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local(0);
+	constexpr idx_t group_count = 733 * STANDARD_VECTOR_SIZE;
+	for (idx_t offset = 0; offset < group_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, group_count);
+		const auto capacity = local.ht ? local.ht->Capacity() : 0;
+		const auto doubled_size =
+		    local.ht ? local.ht->GetSizeInBytes() + local.ht->GetResizeCapacity() * sizeof(ht_entry_t) : 0;
+		fixture.Sink(0);
+		if (capacity != 0 && local.ht->Capacity() > capacity) {
+			REQUIRE(doubled_size <= global.GetThreadLimit());
+		}
+	}
+	REQUIRE_FALSE(global.external);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == group_count);
 }
 
 TEST_CASE("Increasing the reservation preserves an underfull aggregate table", "[radix_ht_sink]") {
