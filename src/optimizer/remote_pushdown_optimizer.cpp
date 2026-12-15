@@ -818,9 +818,11 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(unique_ptr<TableRef> &ref
 		result = Rewrite(ref->Cast<TableFunctionRef>());
 		break;
 	case TableReferenceType::EMPTY_FROM:
-	case TableReferenceType::COLUMN_DATA:
 		result = CatalogPushdownResult::NoCatalogReference();
 		break;
+	case TableReferenceType::COLUMN_DATA:
+		// materialized client memory (e.g. an Appender flush) has no SQL form - it can only run locally
+		return CatalogPushdownResult::Unknown();
 	default:
 		return CatalogPushdownResult::Unknown();
 	}
