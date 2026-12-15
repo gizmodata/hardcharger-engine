@@ -1030,3 +1030,27 @@ TEST_CASE("Shared key filters restrict domains only with supported input statist
 		}
 	}
 }
+
+TEST_CASE("ANTI keep floor comes from the most selective key's distinct-count ratio",
+          "[optimizer][relation_statistics]") {
+	using Domains = vector<pair<DistinctCount, DistinctCount>>;
+	DistinctCount lhs_hll(1000, DistinctCountSource::HLL);
+	// The RHS names at most 100 of 1,000 left values: at least 90% of left rows survive.
+	REQUIRE(RelationStatisticsHelper::GetAntiJoinKeepFloor(Domains {{lhs_hll, {100, DistinctCountSource::HLL}}}) ==
+	        Approx(0.9));
+	// A composite key matches no more often than its most selective column.
+	REQUIRE(RelationStatisticsHelper::GetAntiJoinKeepFloor(Domains {{lhs_hll, {1000, DistinctCountSource::HLL}},
+	                                                                {lhs_hll, {250, DistinctCountSource::CARDINALITY}}}) ==
+	        Approx(0.75));
+	// Full coverage gives no bound.
+	REQUIRE(RelationStatisticsHelper::GetAntiJoinKeepFloor(Domains {{lhs_hll, {5000, DistinctCountSource::HLL}}}) == 0);
+	// A left count that is only an upper bound gives no bound.
+	REQUIRE(RelationStatisticsHelper::GetAntiJoinKeepFloor(
+	            Domains {{{1000, DistinctCountSource::CARDINALITY}, {10, DistinctCountSource::HLL}},
+	                     {{1000, DistinctCountSource::MIN_MAX}, {10, DistinctCountSource::HLL}}}) == 0);
+	REQUIRE(RelationStatisticsHelper::GetAntiJoinKeepFloor(Domains {}) == 0);
+	// The floor raises a fallback estimate but never exceeds the preserved side.
+	REQUIRE(RelationStatisticsHelper::ApplyAntiJoinKeepFloor(200, 1000, 0.9) == Approx(900));
+	REQUIRE(RelationStatisticsHelper::ApplyAntiJoinKeepFloor(950, 1000, 0.9) == Approx(950));
+	REQUIRE(RelationStatisticsHelper::ApplyAntiJoinKeepFloor(200, 1000, 0) == Approx(200));
+}

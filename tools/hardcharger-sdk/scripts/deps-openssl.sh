@@ -11,7 +11,9 @@ OPENSSL_VERSION=3.5.9
 OPENSSL_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="${HARDCHARGER_DEPS_DIR:-$HERE/.deps}/openssl-install"
-[ -f "$PREFIX/.openssl-$OPENSSL_VERSION.stamp" ] && exit 0
+stamp="$PREFIX/.openssl-$OPENSSL_VERSION"
+if [[ "${CFLAGS:-}" == *-fsanitize=thread* ]]; then stamp="$stamp-tsan"; fi
+[ -f "$stamp.stamp" ] && exit 0
 src=$(mktemp -d)
 curl -fsSL -o "$src/openssl.tar.gz" \
   "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
@@ -46,5 +48,5 @@ fi
    && make -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN)}" build_libs >/dev/null \
    && make install_dev >/dev/null)
 rm -rf "$src"
-touch "$PREFIX/.openssl-$OPENSSL_VERSION.stamp"
+touch "$stamp.stamp"
 echo "OpenSSL $OPENSSL_VERSION installed in $PREFIX"

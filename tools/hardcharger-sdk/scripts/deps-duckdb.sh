@@ -15,6 +15,9 @@ DUCKDB_VERSION_NAME="${ENGINE_UPSTREAM_VERSION:?missing upstream version}"
 # Mobile apps build the optional extensions and their transitive libraries. Desktop builds
 # retain DuckDB's base four; INSTALL/LOAD uses signed release-compatible modules.
 EXTENSIONS="$HERE/scripts/duckdb-extensions.cmake"
+TSAN=false
+if [ "${1:-}" = linux-arm64-tsan ]; then TSAN=true; fi
+native_flags=()
 # The baseline Linux x86_64 build (scripts/cpu-target.sh) builds in the extensions people load
 # most, as the mobile builds do: DuckDB's downloadable ones need x86-64-v3 (issue #62).
 BASELINE_LINUX=false
@@ -22,7 +25,7 @@ if [ -z "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] && [ "$(uname)"
    [ "$(uname -m)" = x86_64 ] && [ "$("$HERE/scripts/cpu-target.sh")" = baseline ]; then
   BASELINE_LINUX=true
 fi
-if [ -n "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] || $BASELINE_LINUX; then
+if [ -n "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] || $BASELINE_LINUX || $TSAN; then
   EXTENSIONS="$HERE/scripts/duckdb-extensions-ios.cmake"
   $BASELINE_LINUX && EXTENSIONS="$HERE/scripts/duckdb-extensions-baseline.cmake"
   pinned="httpfs ducklake postgres_scanner"
@@ -34,6 +37,14 @@ if [ -n "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] || $BASELINE_LI
       || { echo "$name: mobile pins '$ours', DuckDB $DUCKDB_COMMIT pins '$theirs'" >&2; exit 1; }
   done
   if [ -n "${HARDCHARGER_ANDROID_ABI:-}" ]; then EXTENSIONS="$HERE/scripts/duckdb-extensions-android.cmake"; fi
+  if $TSAN; then
+    EXTENSIONS="$HERE/scripts/duckdb-extensions-tsan.cmake"
+    native_flags=(-DENABLE_THREAD_SANITIZER=ON -DENABLE_JEMALLOC=OFF
+                  -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:?instrumented OpenSSL required}" -DOPENSSL_USE_STATIC_LIBS=TRUE
+                  -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include" -DOPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.a"
+                  -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.a" -DCMAKE_C_FLAGS="$CFLAGS"
+                  -DCMAKE_CXX_FLAGS="$CXXFLAGS")
+  fi
   "$HERE/scripts/build-extension-deps.sh"
   export CMAKE_PREFIX_PATH="$CHARGEWIRE_DEPS_DIR/roaring-install:$CHARGEWIRE_DEPS_DIR/libpq-install:$CHARGEWIRE_DEPS_DIR/curl-install${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 fi
@@ -56,7 +67,7 @@ elif [ -z "${HARDCHARGER_IOS_SDK:-}" ]; then
   # passed explicitly, so a reused build directory never keeps the other target's setting.
   PROFILE=CLI
   [ "$("$HERE/scripts/cpu-target.sh")" != baseline ] || PROFILE=NONE
-  build_native_duckdb "$EXTENSIONS" "$PROFILE"
+  build_native_duckdb "$EXTENSIONS" "$PROFILE" ${native_flags[@]+"${native_flags[@]}"}
 else
   # The iOS app (ios/scripts/build-server-ios.sh): build of the same engine
   # commit, cross-compiled with CMAKE_TOOLCHAIN_FILE (ios/cmake/ios.toolchain.cmake), and
@@ -101,11 +112,11 @@ cp "$BUILD/src/main/extension/local_extension_repository/libduckdb_local_extensi
 # The static libraries the extensions link, kept with the install (it is what CI caches).
 STATIC_DEPS="$CHARGEWIRE_DEPS_DIR/duckdb-install/lib/static-deps"
 rm -rf "$STATIC_DEPS" && mkdir -p "$STATIC_DEPS"
-if [ -n "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] || $BASELINE_LINUX; then
+if [ -n "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] || $BASELINE_LINUX || $TSAN; then
   cp "$CHARGEWIRE_DEPS_DIR/libpq-install/lib/libpq.a" "$CHARGEWIRE_DEPS_DIR/roaring-install/lib/libroaring.a" "$STATIC_DEPS/"
   cp "$CHARGEWIRE_DEPS_DIR/curl-install/lib/libcurl.a" "$STATIC_DEPS/"
 fi
-if [ -z "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] && ! $BASELINE_LINUX; then
+if [ -z "${HARDCHARGER_IOS_SDK:-}${HARDCHARGER_ANDROID_ABI:-}" ] && ! $BASELINE_LINUX && ! $TSAN; then
   cmake -DDUCKDB_INSTALL_DIR="$CHARGEWIRE_DEPS_DIR/duckdb-install" -P "$HERE/scripts/prune-duckdb-install.cmake"
 fi
 # What the server's CMake reads to know which CPUs this DuckDB runs on (cpu-target.sh).

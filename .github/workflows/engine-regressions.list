@@ -6,3 +6,10 @@ test/sql/function/string/regex_extract_adjacent.test
 test/sql/function/string/regex_extract_unrestricted_suffix.test
 test/sql/function/string/test_contains_candidate_bounds.test
 test/sql/storage/test_sparse_rowid_payload_fetch.test
+test/optimizer/anti_join_fallback_build_side.test
+test/optimizer/joins/minmax_join_domain_upper_bound.test
+test/sql/pragma/profiling/test_operator_time_spans.test
+test/sql/copy/parquet/multi_file/multi_file_skipped_open_reader.test
+test/sql/join/iejoin/iejoin_not_distinct_from_nulls.test
+test/sql/aggregate/aggregates/arg_min_max_nulls_last.test
+test/sql/aggregate/external/budgeted_local_growth.test_slow

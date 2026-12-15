@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 using namespace duckdb;
 
@@ -10,10 +11,14 @@ struct MyAllocateData : public PrivateAllocatorData {
 	}
 
 	atomic<idx_t> *memory_counter;
+	atomic<idx_t> reject_size {0};
 };
 
 data_ptr_t my_allocate_function(PrivateAllocatorData *private_data, idx_t size) {
 	auto my_allocate_data = (MyAllocateData *)private_data;
+	if (my_allocate_data->reject_size == size) {
+		return nullptr;
+	}
 	*my_allocate_data->memory_counter += size;
 	return data_ptr_cast(malloc(size));
 }
@@ -52,4 +57,27 @@ TEST_CASE("Test using a custom allocator", "[api][.]") {
 
 	// check that the memory counter usage has decreased after we dropped the table
 	REQUIRE(memory_counter.load() < table_memory_usage);
+}
+
+TEST_CASE("A declined underlying allocation releases its buffer reservation", "[api][buffer_pool]") {
+	atomic<idx_t> memory_counter {0};
+	auto state = make_uniq<MyAllocateData>(&memory_counter);
+	auto &control = *state;
+	DBConfig config;
+	config.allocator =
+	    make_uniq<Allocator>(my_allocate_function, my_free_function, my_reallocate_function, std::move(state));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	const auto before = manager.GetUsedMemory();
+	constexpr idx_t allocation_size = 4097;
+	control.reject_size = allocation_size;
+	REQUIRE_THROWS_AS(allocator.Allocate(allocation_size), OutOfMemoryException);
+	REQUIRE(manager.GetUsedMemory() == before);
+	control.reject_size = 0;
+	{
+		auto buffer = allocator.Allocate(allocation_size);
+		REQUIRE(manager.GetUsedMemory() == before + allocation_size);
+	}
+	REQUIRE(manager.GetUsedMemory() == before);
 }
