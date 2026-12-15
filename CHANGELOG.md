@@ -10,6 +10,18 @@ the Hardcharger Engine release is the git tag.
 
 ## [2.0.5] - 2026-12-15
 
+### Changed
+
+- Combining exported aggregate states now requires matching aggregate functions and argument
+  types. This prevents a state such as `max` from being read as `sum`. Queries that previously
+  mixed `sum(INTEGER)` with `sum(BIGINT)`, or `arg_max` with its alias `max_by`, must use the
+  same function name and input types before exporting each state.
+- When several source rows match one target row in `UPDATE ... FROM`, the engine checks
+  `NOT NULL` and `CHECK` constraints on every match for indexed and nested columns, including
+  `LIST` and `STRUCT`. A violation on any match can reject the update.
+- The projection optimizer keeps expressions wrapped by compressed materialization in the
+  position chosen by that pass.
+
 ### Fixed
 
 - Filtering a multi-file scan by filename no longer drops rows from earlier open files. Parquet scans
@@ -19,7 +31,6 @@ the Hardcharger Engine release is the git tag.
   skips qualifying rows when row groups have tied extrema. Prepared statements respect the ordering
   of the executed plan.
 - Merging partial `arg_min_nulls_last` and `arg_max_nulls_last` states preserves NULL ordering values.
-  The engine rejects conversions between incompatible aggregate states.
 - Grouped aggregation accounts for both the old and new pointer tables during growth. This prevents
   an allocation failure that could occur under a tight memory limit before spilling.
 - Struct scans keep child values aligned after a schema change. Casting JSON to nested types keeps
@@ -27,7 +38,6 @@ the Hardcharger Engine release is the git tag.
 - Ordered `LEAD` and `LAG` with `IGNORE NULLS` return the supplied default when the offset goes
   beyond the available values.
 - When `UPDATE ... FROM` finds several matches for a row, its columns come from the same match.
-  Updates to indexed columns check constraints on every match.
 
 ## [2.0.4] - 2026-12-10
 
