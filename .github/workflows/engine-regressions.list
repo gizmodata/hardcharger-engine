@@ -1,4 +1,5 @@
 Automatic read-ahead grows its backlog within the memory budget
+Remote inserts keep appender data local
 test/optimizer/disjunctive_join.test
 test/optimizer/statistics/timestamp_date_join_domain.test
 test/sql/filter/fused_integral_scan_range.test

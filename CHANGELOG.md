@@ -8,6 +8,16 @@ the Hardcharger Engine release is the git tag.
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-12-15
+
+### Fixed
+
+- Appending in-memory data to a remote catalog could send an invalid SQL statement
+  containing `ColumnDataCollection`. The engine now keeps those rows local and
+  passes them to the catalog’s insert path. Ordinary SQL inserts remain eligible
+  for remote execution. Thanks to Lorenzo Mangani for
+  [the fix](https://github.com/gizmodata/hardcharger-engine/pull/24).
+
 ## [2.0.5] - 2026-12-15
 
 ### Changed

@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/chrono.hpp"
+#include "duckdb/main/appender.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
@@ -144,6 +145,41 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 	result = con.Query("SELECT count(*) FROM (VALUES (1), (2)) t(x)");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 	REQUIRE(pushed_nodes.empty());
+}
+
+TEST_CASE("Remote inserts keep appender data local", "[api][appender]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl (i INTEGER)"));
+
+	// An ordinary SELECT without a FROM clause can still be sent to the remote catalog.
+	pushed_nodes.clear();
+	auto result = con.Query("INSERT INTO s.tbl (i) SELECT 99");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	pushed_nodes.clear();
+
+	SECTION("Appender") {
+		Appender appender(con, "s", "main", "tbl");
+		appender.AppendRow(42);
+		appender.Flush();
+		CHECK(pushed_nodes.empty());
+	}
+	SECTION("QueryAppender") {
+		QueryAppender appender(con, "INSERT INTO s.tbl (i) SELECT a + 1 FROM appended_data", {LogicalType::INTEGER},
+		                       {"a"});
+		appender.AppendRow(41);
+		appender.Flush();
+		CHECK(pushed_nodes.empty());
+	}
+
+	// Disable pushdown so the read checks the row stored in the target table.
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	result = con.Query("SELECT i FROM s.tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 TEST_CASE("Planning a long VALUES list with a remote catalog attached is linear", "[api][.]") {
