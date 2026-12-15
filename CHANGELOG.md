@@ -8,6 +8,27 @@ the Hardcharger Engine release is the git tag.
 
 ## [Unreleased]
 
+## [2.0.5] - 2026-12-15
+
+### Fixed
+
+- Filtering a multi-file scan by filename no longer drops rows from earlier open files. Parquet scans
+  also preserve statistics for row groups containing only NULLs, and Parquet writers handle 32-bit
+  integer wraparound in delta encoding.
+- Range joins now match two NULLs under `IS NOT DISTINCT FROM`. An `ORDER BY` with `LIMIT` no longer
+  skips qualifying rows when row groups have tied extrema. Prepared statements respect the ordering
+  of the executed plan.
+- Merging partial `arg_min_nulls_last` and `arg_max_nulls_last` states preserves NULL ordering values.
+  The engine rejects conversions between incompatible aggregate states.
+- Grouped aggregation accounts for both the old and new pointer tables during growth. This prevents
+  an allocation failure that could occur under a tight memory limit before spilling.
+- Struct scans keep child values aligned after a schema change. Casting JSON to nested types keeps
+  temporary values alive until the cast finishes.
+- Ordered `LEAD` and `LAG` with `IGNORE NULLS` return the supplied default when the offset goes
+  beyond the available values.
+- When `UPDATE ... FROM` finds several matches for a row, its columns come from the same match.
+  Updates to indexed columns check constraints on every match.
+
 ## [2.0.4] - 2026-12-10
 
 ### Changed
@@ -70,7 +91,8 @@ the Hardcharger Engine release is the git tag.
 - First Hardcharger Engine release, built on DuckDB 2.0.1 (upstream `8d78114e90a`). See the
   [differences from DuckDB 2.0.1](docs/optimizations.md).
 
-[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.4...HEAD
+[Unreleased]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.5...HEAD
+[2.0.5]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/gizmodata/hardcharger-engine/compare/v2.0.1...v2.0.2
