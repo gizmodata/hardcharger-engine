@@ -1,0 +1,54 @@
+# name: test/sql/types/hugeint/test_wide_integer_vector_comparisons.test
+# description: Project signed and unsigned 128-bit comparisons between flat columns
+# group: [hugeint]
+
+statement ok
+CREATE TABLE ordered_values (pos INTEGER, s HUGEINT, u UHUGEINT);
+
+statement ok
+INSERT INTO ordered_values (pos, s, u) VALUES
+    (0, '-18446744073709551617', '0'),
+    (1, '-18446744073709551616', '1'),
+    (2, '-2', '2'),
+    (3, '-1', '18446744073709551615'),
+    (4, '0', '18446744073709551616'),
+    (5, '1', '18446744073709551617'),
+    (6, '18446744073709551615', '170141183460469231731687303715884105727'),
+    (7, '18446744073709551616', '170141183460469231731687303715884105728'),
+    (8, '18446744073709551617', '340282366920938463463374607431768211455');
+
+statement ok
+CREATE TABLE pairs AS SELECT a.pos AS lp, b.pos AS rp, a.s AS ls, b.s AS rs, a.u AS lu, b.u AS ru
+FROM ordered_values a CROSS JOIN ordered_values b;
+
+statement ok
+CREATE MACRO comparisons(l, r) AS row(l = r, l <> r, l < r, l <= r, l > r, l >= r);
+
+statement ok
+CREATE VIEW compared AS SELECT comparisons(lp, rp) AS expected, comparisons(ls, rs) AS signed_result,
+comparisons(lu, ru) AS unsigned_result FROM pairs;
+
+# Materialize the projected booleans before comparing them with the independent integer ranks.
+statement ok
+CREATE TABLE observed AS SELECT * FROM compared;
+
+query III
+SELECT count(*), count(*) FILTER (WHERE signed_result IS DISTINCT FROM expected),
+count(*) FILTER (WHERE unsigned_result IS DISTINCT FROM expected) FROM observed;
+----
+81	0	0
+
+statement ok
+INSERT INTO pairs (lp, rp, ls, rs, lu, ru) VALUES
+    (NULL, 0, NULL, '-18446744073709551617', NULL, '0'),
+    (0, NULL, '-18446744073709551617', NULL, '0', NULL),
+    (NULL, NULL, NULL, NULL, NULL, NULL);
+
+statement ok
+CREATE TABLE nullable_observed AS SELECT * FROM compared;
+
+query III
+SELECT count(*), count(*) FILTER (WHERE signed_result IS DISTINCT FROM expected),
+count(*) FILTER (WHERE unsigned_result IS DISTINCT FROM expected) FROM nullable_observed;
+----
+84	0	0

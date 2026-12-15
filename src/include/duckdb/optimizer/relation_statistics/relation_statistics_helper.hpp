@@ -87,6 +87,15 @@ public:
 		auto estimate = MinValue(preserved_cardinality, MaxValue(T(1), preserved_cardinality * T(DEFAULT_SELECTIVITY)));
 		return MaxValue(T(0), estimate);
 	}
+	//! Lowest fraction of the preserved side an ANTI join can keep, from its equality keys' distinct counts. A left
+	//! row can only match if its key value appears on the right, so with a uniform key distribution at most
+	//! rhs_distinct / lhs_distinct of the left rows match, per key; a composite key matches at most as often as its
+	//! most selective column. The left count must be an estimate of the real distinct count (HLL or exact), since
+	//! an upper bound there would overstate what survives; any right count works, as each is an upper bound.
+	//! Returns 0 when no key qualifies, which leaves the estimate unchanged.
+	static double GetAntiJoinKeepFloor(const vector<pair<DistinctCount, DistinctCount>> &preserved_and_rhs_domains);
+	//! Raise an ANTI join estimate that used no domain evidence to the key-coverage floor.
+	static double ApplyAntiJoinKeepFloor(double estimate, double preserved_cardinality, double keep_floor);
 	static SemiAntiJoinCardinalityEstimate EstimateSemiAntiJoinFallback(double preserved_cardinality,
 	                                                                    idx_t rhs_cardinality, JoinType join_type);
 	static SemiAntiJoinCardinalityEstimate

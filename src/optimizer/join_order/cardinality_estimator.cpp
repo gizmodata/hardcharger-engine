@@ -19,13 +19,15 @@ public:
 	idx_t GetDistinctCount() const;
 	bool HasReliableDistinctCount() const;
 	idx_t GetReliableDistinctCount() const;
-	void Update(const DistinctCount &distinct_count);
+	void Update(const DistinctCount &distinct_count, double source_cardinality);
 	void Restrict(idx_t bound);
 	//! Estimated number of distinct results of a non-injective join expression.
 	idx_t expression_domain = 0;
 
 private:
 	optional<DistinctCount> estimate;
+	//! Rows of the relation whose bound is the estimate, while no side has a distinct-count estimate.
+	double estimate_source_cardinality = 0;
 };
 
 DomainEstimate::DomainEstimate() {
@@ -55,9 +57,29 @@ void DomainEstimate::Restrict(idx_t bound) {
 	estimate->distinct_count = MinValue(estimate->distinct_count, bound);
 }
 
-void DomainEstimate::Update(const DistinctCount &distinct_count) {
+static bool IsDistinctCountEstimate(const DistinctCount &distinct_count) {
+	return distinct_count.source == DistinctCountSource::HLL || distinct_count.source == DistinctCountSource::EXACT;
+}
+
+void DomainEstimate::Update(const DistinctCount &distinct_count, double source_cardinality) {
 	if (!estimate) {
 		estimate = distinct_count;
+		estimate_source_cardinality = source_cardinality;
+		return;
+	}
+	if (!IsDistinctCountEstimate(*estimate) && !IsDistinctCountEstimate(distinct_count)) {
+		// Without a distinct-count estimate, a column's count is only an upper bound: its relation's row count,
+		// capped by its min/max range. Keeping the largest bound let a large relation's row count become the join
+		// denominator (a 2M-row table whose keys span a wide range, joined to an 81-row lookup, was estimated at
+		// 81 rows). Use the fallback DuckDB 1.5 used, the smaller relation's key (as in a foreign key to primary
+		// key join), with its own range as a cap. Another relation's narrower range does not lower it: a fact
+		// table's keys covering part of a dimension's key range still match one dimension row each.
+		if (source_cardinality < estimate_source_cardinality ||
+		    (source_cardinality == estimate_source_cardinality &&
+		     distinct_count.distinct_count < estimate->distinct_count)) {
+			estimate = distinct_count;
+			estimate_source_cardinality = source_cardinality;
+		}
 		return;
 	}
 	estimate = RelationStatisticsHelper::SelectTotalDomain({*estimate, distinct_count});
@@ -150,6 +172,8 @@ struct CardinalityEstimatorState {
 	reference_map_t<JoinRelationSet, CardinalityValue> inner_selectivities;
 	reference_map_t<JoinRelationSet, CardinalityValue> cardinalities;
 	vector<reference<FilterInfo>> residual_filters;
+	//! Per operator: the lowest fraction of its preserved side an ANTI join can keep (0 = no bound).
+	vector<double> anti_keep_floors;
 };
 
 CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
@@ -801,6 +825,11 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 			auto type = op.type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
 			result = RelationStatisticsHelper::EstimateSemiAntiJoinFallbackCardinality(
 			    left_rows, right_rows.IsZero() ? 0 : 1, type);
+			auto keep_floor = state->anti_keep_floors.at(op.index);
+			if (type == JoinType::ANTI && !right_rows.IsZero() && keep_floor > 0) {
+				// The fallback assumes the RHS removes most rows; its key coverage can rule that out.
+				result = MinValue(left_rows, MaxValue(result, left_rows * CardinalityValue(keep_floor)));
+			}
 		}
 		// Filters above the boundary see its output, including NULL-extended LEFT rows.
 		result *= GetJoinSelectivity(set, left, right);
@@ -954,6 +983,57 @@ static void ApplyDateCastDomains(const vector<unique_ptr<JoinOrderOperator>> &op
 	}
 }
 
+static bool SetContainsBinding(const JoinRelationSet &set, const ColumnBinding &binding) {
+	for (idx_t i = 0; i < set.count; i++) {
+		if (set.relations[i].index == binding.table_index.index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static optional_ptr<const RelationColumnStats> GetLeafColumn(const vector<RelationStats> &relations,
+                                                             const ColumnBinding &binding) {
+	if (!binding.table_index.IsValid() || !binding.column_index.IsValid() ||
+	    binding.table_index.index >= relations.size()) {
+		return nullptr;
+	}
+	auto &relation = relations[binding.table_index.index];
+	if (binding.column_index.GetIndex() >= relation.columns.size()) {
+		return nullptr;
+	}
+	return relation.columns[binding.column_index.GetIndex()];
+}
+
+static double GetAntiJoinKeepFloor(const JoinOrderOperator &op, const JoinPredicateModel &predicate_model,
+                                   const vector<RelationStats> &relations) {
+	vector<pair<DistinctCount, DistinctCount>> key_domains;
+	for (auto predicate_index : op.costing_predicate_indices) {
+		auto predicate = predicate_model.GetPredicateByFilterIndex(predicate_index);
+		if (!predicate || !predicate->HasValidEqualityBindings() ||
+		    (predicate->GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+		     predicate->GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+			continue;
+		}
+		auto preserved_binding = predicate->GetEqualityBinding(true);
+		auto rhs_binding = predicate->GetEqualityBinding(false);
+		if (SetContainsBinding(op.right_relations.get(), preserved_binding)) {
+			std::swap(preserved_binding, rhs_binding);
+		}
+		if (!SetContainsBinding(op.left_relations.get(), preserved_binding) ||
+		    !SetContainsBinding(op.right_relations.get(), rhs_binding)) {
+			continue;
+		}
+		auto preserved = GetLeafColumn(relations, preserved_binding);
+		auto rhs = GetLeafColumn(relations, rhs_binding);
+		if (!preserved || !rhs) {
+			continue;
+		}
+		key_domains.emplace_back(preserved->current_domain, rhs->current_domain);
+	}
+	return RelationStatisticsHelper::GetAntiJoinKeepFloor(key_domains);
+}
+
 void CardinalityEstimator::Initialize(const vector<RelationStats> &relations,
                                       const vector<unique_ptr<JoinOrderOperator>> &operators) {
 	D_ASSERT(state->leaf_cardinalities.empty());
@@ -971,6 +1051,8 @@ void CardinalityEstimator::Initialize(const vector<RelationStats> &relations,
 	for (auto &op : operators) {
 		D_ASSERT(op->index == state->operators.size());
 		state->operators.push_back(*op);
+		state->anti_keep_floors.push_back(
+		    op->type == JoinOrderOperatorType::ANTI ? GetAntiJoinKeepFloor(*op, predicate_model, relations) : 0.0);
 		if (op->type == JoinOrderOperatorType::INNER || op->type == JoinOrderOperatorType::CROSS_PRODUCT) {
 			continue;
 		}
@@ -987,12 +1069,15 @@ void CardinalityEstimator::UpdateTotalDomains(RelationIndex relation_id, const R
 		// Update the relation_to_tdom set with the estimated distinct count (or tdom) calculated above
 		auto key = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(i));
 		auto distinct_count = stats.columns[i].total_domain;
+		// Rows of the scan or aggregate the column's statistics come from, before filters.
+		auto source_cardinality = stats.row_retention > 0 ? static_cast<double>(stats.cardinality) / stats.row_retention
+		                                                  : static_cast<double>(stats.cardinality);
 		for (auto &relation_to_tdom : state->relation_set_stats) {
 			const auto &i_set = relation_to_tdom.equivalent_relations;
 			if (i_set.find(key) == i_set.end()) {
 				continue;
 			}
-			relation_to_tdom.domain_estimate.Update(distinct_count);
+			relation_to_tdom.domain_estimate.Update(distinct_count, source_cardinality);
 		}
 	}
 }
